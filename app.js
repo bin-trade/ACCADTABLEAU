@@ -5,8 +5,8 @@
   const esc = (v) => String(v === undefined || v === null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = (v) => Number(v) || 0, money = (v, d) => `${num(v).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${d || 'USD'}`;
   const toISO = (d) => { const p = String(d || '').split('-'); return p.length === 3 && p[0].length === 2 ? `${p[2]}-${p[1]}-${p[0]}` : String(d || ''); };
-  let data = null, view = 'overview', idle;
-  const TITLES = { overview: 'Vue générale', operations: 'Opérations', payments: 'Paiements', verifications: 'Vérifications', funds: 'Situation des fonds', reversements: 'Reversements', agents: 'Agents', tarifs: 'Tarifs' };
+  let data = null, view = 'overview', idle, refreshing = false;
+  const TITLES = { overview: 'Vue générale', operations: 'Opérations', payments: 'Paiements', funds: 'Situation des fonds', reversements: 'Reversements', agents: 'Agents', tarifs: 'Tarifs' };
 
   async function api(action, extra) {
     let r; try { r = await fetch(CFG.apiUrl, { method: 'POST', body: JSON.stringify(Object.assign({ action, sessionToken: SS.getItem('accadSession') || '', deviceId: 'DASHBOARD' }, extra || {})) }); } catch (e) { throw new Error('Pas de connexion au service central.'); }
@@ -32,9 +32,8 @@
   function overview() {
     const today = (() => { const d = new Date(); return `${String(d.getDate()).padStart(2, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${d.getFullYear()}`; })();
     const paid = data.payments.filter((p) => p.STATUT_PAIEMENT === 'CONFIRMED');
-    const ver = data.verifications, ok = ver.filter((v) => v.RESULTAT_VERIFICATION === 'CONFORME' || (!v.RESULTAT_VERIFICATION && v.RESULTAT_SIGNATURE === 'VALIDE')).length;
     const dev = (paid[0] || {}).DEVISE || 'USD';
-    return `<div class="kpis"><div class="kpi"><b>${data.operations.length}</b><span>Opérations</span></div><div class="kpi"><b>${esc(money(paid.reduce((s, p) => s + num(p.MONTANT_PAYE), 0), dev))}</b><span>Recettes confirmées</span></div><div class="kpi"><b>${data.operations.filter((o) => o.DATE_CREATION === today).length}</b><span>Entrées du jour</span></div><div class="kpi"><b>${ver.length}</b><span>Vérifications · ${ok} conformes · ${ver.length - ok} non conformes</span></div></div>` +
+    return `<div class="kpis"><div class="kpi"><b>${data.operations.length}</b><span>Opérations</span></div><div class="kpi"><b>${esc(money(paid.reduce((s, p) => s + num(p.MONTANT_PAYE), 0), dev))}</b><span>Recettes confirmées</span></div><div class="kpi"><b>${data.operations.filter((o) => o.DATE_CREATION === today).length}</b><span>Entrées du jour</span></div></div>` +
       card('Dernières opérations', opsTable(data.operations.slice().reverse().slice(0, 8)));
   }
   function opsTable(rows) { return table(['Référence', 'Date', 'Plaque', 'Exportateur', 'Agent', 'Site', '#Montant'], rows.map((o) => `<tr><td><button class="secondary" data-op="${esc(o.ID_OPERATION)}" style="min-height:36px;padding:4px 8px;font-size:13px">${esc(o.REFERENCE_OPERATION)}</button></td><td>${esc(o.DATE_CREATION)} ${esc(String(o.HEURE_CREATION).slice(0, 5))}</td><td>${esc(o.NUMERO_PLAQUE)}</td><td>${esc(o.NOM_EXPORTATEUR)}</td><td>${esc(o.NOM_AGENT_SNAPSHOT)}</td><td>${esc(o.SITE_OPERATION || 'BENI')}</td><td class="num">${esc(money(o.MONTANT, o.DEVISE))}</td></tr>`)); }
@@ -42,7 +41,7 @@
   function funds() {
     const f = data.funds, field = f.agents.filter((a) => a.role !== 'DEPOT'), dep = f.agents.filter((a) => a.role === 'DEPOT');
     const line = (a) => `<tr><td><div class="agent-name">${esc(a.nom)}</div><div class="agent-meta">${esc(a.idAgent)} · ${esc(a.site)}</div>${a.anomalie ? tag(a.anomalie, 'bad') : ''}</td><td><span class="role-pill">${esc(a.role)}</span></td><td class="num">${esc(money(a.percu, f.devise))}</td><td class="num">${esc(money(a.remis, f.devise))}</td><td class="num">${esc(money(a.recu, f.devise))}</td><td class="num held"><b>${esc(money(a.detenu, f.devise))}</b></td></tr>`;
-    const foot = (label, rows) => `<tfoot><tr><td colspan="3">${label}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.percu, 0), f.devise))}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.remis, 0), f.devise))}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.recu, 0), f.devise))}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.detenu, 0), f.devise))}</td></tr></tfoot>`;
+    const foot = (label, rows) => `<tfoot><tr><td colspan="2">${label}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.percu, 0), f.devise))}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.remis, 0), f.devise))}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.recu, 0), f.devise))}</td><td class="num">${esc(money(rows.reduce((s, a) => s + a.detenu, 0), f.devise))}</td></tr></tfoot>`;
     const heads = ['Agent', 'Fonction', '#Perçu', '#Reversé', '#Reçu', '#Détenu'];
     const summary = `<div class="fund-summary"><div><span>Détenu par agents opérationnels</span><b>${esc(money(f.totalDetenuPerception, f.devise))}</b></div><div><span>Détenu par agents de dépôt</span><b>${esc(money(f.totalRecuDepot, f.devise))}</b></div><div class="summary-total"><span>Total des fonds suivis</span><b>${esc(money(f.totalGlobal, f.devise))}</b></div></div>`;
     return summary +
@@ -75,15 +74,19 @@
     $('#modal-content').innerHTML = `<h2>Détail de l’opération</h2><dl class="details" style="display:grid;grid-template-columns:auto 1fr;gap:6px 14px">${rows.map(([k, v]) => `<dt class="muted">${esc(k)}</dt><dd style="margin:0;font-weight:700;overflow-wrap:anywhere">${esc(v)}</dd>`).join('')}</dl>`; $('#modal').hidden = false;
   }
   async function refresh(btn) {
+    if (refreshing) return;
+    refreshing = true;
     const zone = $('#global-status'); const orig = btn ? btn.textContent : ''; if (btn) { btn.disabled = true; btn.textContent = 'Chargement…'; } msg(zone, 'Chargement des données…', 'info');
     try { await load(); msg(zone, '', ''); } catch (e) { if (e.session) logout(e.message); else msg(zone, e.message, 'error'); }
-    finally { if (btn) { btn.disabled = false; btn.textContent = orig; } }
+    finally { if (btn) { btn.disabled = false; btn.textContent = orig; } refreshing = false; }
   }
   document.addEventListener('DOMContentLoaded', () => {
+    const verificationNav = document.querySelector('[data-view="verifications"]'); if (verificationNav) verificationNav.remove();
     document.querySelectorAll('.nav-item').forEach((b) => b.addEventListener('click', () => { view = b.dataset.view; document.querySelectorAll('.nav-item').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-current', x === b ? 'page' : 'false'); }); render(); window.scrollTo({ top: 0 }); }));
     $('#apply-filters').addEventListener('click', (e) => refresh(e.currentTarget)); $('#refresh').addEventListener('click', (e) => refresh(e.currentTarget));
     $('#close-modal').addEventListener('click', () => { $('#modal').hidden = true; }); $('#modal').addEventListener('click', (e) => { if (e.target.id === 'modal') $('#modal').hidden = true; });
     $('#logout').addEventListener('click', () => logout());
+    setInterval(() => { if (SS.getItem('accadSession') && !document.hidden) refresh(); }, 60000);
     $('#login-form').addEventListener('submit', async (e) => {
       e.preventDefault(); const btn = e.submitter, zone = $('#login-status'); btn.disabled = true; const o = btn.textContent; btn.textContent = 'Connexion en cours…'; msg(zone, '', '');
       try { const d = await api('auth.login', { identifier: $('#identifier').value, code: $('#code').value, sessionToken: '' }); if (!['ADMIN', 'PRESIDENT'].includes(d.profile.role)) throw new Error('Ce profil n’a pas accès au dashboard.'); SS.setItem('accadSession', d.sessionToken); $('#login-card').hidden = true; $('#app-panel').hidden = false; $('#session-info').hidden = false; $('#session-info').textContent = d.profile.nomComplet; $('#login-form').reset(); touch(); await refresh(); }
